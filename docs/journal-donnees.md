@@ -176,3 +176,20 @@ Les 21 prix acceptés sont publiés avec la mention « Prix vérifié le 24 nove
 moteur.ma » et un lien vers la page du modèle (`sources/verifications.json`). Points ouverts : la
 puissance du Nissan X-Trail (ancienne génération au catalogue) et les modèles refusés comme « plus
 vendus », à retirer ou à marquer dans le catalogue.
+
+## 2026-12-07 — Entrepôt DuckDB et historique des prix
+
+- Chaque collecte complète garde désormais une photo datée (`scraped/historique/`). La collecte
+  du 24/11/2026 a été reprise comme première photo.
+- `python -m moteur_scraper entrepot` reconstruit un entrepôt DuckDB local en modèle en étoile,
+  avec un historique des prix en **SCD type 2** (une ligne par période de prix stable). Il reste
+  local, comme les données de moteur.ma ; seuls le code et les requêtes SQL sont publiés.
+- Règle « modèle commercialisé » : une fiche du modèle a été mise à jour par la source dans les
+  6 mois précédant la collecte. Une première règle fondée sur l'année modèle (moins de 3 ans)
+  excluait des modèles encore vendus (Defender, Classe G, Porsche 911) ; la date de mise à jour
+  sépare mieux et retrouve les 5 modèles refusés à la main le 24/11 (EcoSport, C1, Mustang,
+  Passat, Punto). Limite connue : une page peut être mise à jour alors que le modèle n'est plus
+  vendu (Bentley Mulsanne).
+- Premiers résultats (collecte du 24/11) : 154 pages modèles, dont 143 commercialisées ;
+  provenance des prix du site : 89,5 % indicatifs, 7,3 % vérifiés, 3,1 % annoncés par la presse.
+  `evolution_des_prix` sera rempli à partir de la prochaine collecte mensuelle.
