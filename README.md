@@ -5,7 +5,7 @@
 **Démo en ligne : [car-advisor-omega.vercel.app](https://car-advisor-omega.vercel.app)**
 
 AutoAssist recommande une voiture adaptée au marché marocain à partir d'un quiz adaptatif, parmi
-**277 voitures** (197 modèles, déclinés par année). Les questions ne sont pas tirées au hasard :
+**286 voitures** (206 modèles, déclinés par année). Les questions ne sont pas tirées au hasard :
 un moteur d'inférence bayésienne choisit à chaque étape la question qui apporte le plus
 d'information, puis met à jour la probabilité de chaque voiture après la réponse.
 
@@ -14,15 +14,23 @@ Le quiz et le moteur bayésien tournent **entièrement dans le navigateur**. Un 
 des modèles et explique les résultats du quiz, via une petite fonction serveur Vercel (`api/`). Le jeu
 de données est produit en amont par un pipeline Node.js (`data-pipeline/`).
 
-<!--
-Captures d'écran : décommenter ce bloc une fois les fichiers ajoutés dans docs/screenshots/.
+Côté **données**, un collecteur **Python** contrôle chaque mois les prix du catalogue auprès d'une
+source marocaine (collecte respectueuse, dédoublonnage, validation humaine des corrections), et un
+**entrepôt DuckDB** garde l'historique des prix (SCD type 2) pour l'analyse en SQL. Chaque prix
+affiché indique sa provenance : vérifié, annoncé par la presse ou indicatif.
 
-![Accueil](docs/screenshots/accueil.png)
+```
+moteur.ma ─▶ collecteur Python ─▶ écarts ─▶ validation humaine ─▶ verifications.json ─┐
+                  │                                                                    ▼
+                  └─▶ historique ─▶ entrepôt DuckDB ─▶ requêtes SQL     sources/ ─▶ cars.js ─▶ site
+presse (articles datés) ─▶ ajouts-presse.json ─────────────────────────────────────┘
+```
+
+![Accueil](docs/screenshots/accueil.jpg)
 
 | Quiz                               | Résultats                                    |
 | ---------------------------------- | -------------------------------------------- |
-| ![Quiz](docs/screenshots/quiz.png) | ![Résultats](docs/screenshots/resultats.png) |
--->
+| ![Quiz](docs/screenshots/quiz.jpg) | ![Résultats](docs/screenshots/resultats.jpg) |
 
 ---
 
@@ -106,10 +114,10 @@ Autres commandes (dans `frontend/`) :
 
 ### 1. A priori uniforme
 
-Au départ, aucune voiture n'est favorisée. Avec N = 277 voitures :
+Au départ, aucune voiture n'est favorisée. Avec N = 286 voitures :
 
 ```
-P(v) = 1 / N ≈ 0,36 %      pour chaque voiture v
+P(v) = 1 / N ≈ 0,35 %      pour chaque voiture v
 ```
 
 ### 2. Vraisemblance d'une réponse
@@ -199,7 +207,7 @@ C'est une valeur d'affichage, pas une probabilité.
 ### Performance
 
 Les vraisemblances de chaque question sont calculées une seule fois puis mises en cache. Le choix
-d'une question (71 questions × environ 4 réponses × 277 voitures) prend en moyenne **1,5 ms**,
+d'une question (71 questions × environ 4 réponses × 277 voitures, catalogue au moment de la mesure) prend en moyenne **1,5 ms**,
 contre 7,5 ms avant l'optimisation, avec des résultats identiques (mesures sous Node.js sur
 300 parcours de 30 questions).
 
