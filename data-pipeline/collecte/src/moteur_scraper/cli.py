@@ -23,7 +23,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from . import corrections, matching
+from . import corrections, entrepot, matching
 from .compare import compare_with_catalog, load_catalog, render_report
 from .crawl import DEFAULT_DELAY_S, CrawlStopped, PoliteClient, SitemapEntry, parse_sitemap
 from .dedupe import assert_unique, dedupe_entries, dedupe_versions
@@ -43,6 +43,7 @@ TABLE = PACKAGE_ROOT / "correspondances.csv"
 VERIFICATIONS = DATA_PIPELINE / "sources" / "verifications.json"
 OUT_DIR = DATA_PIPELINE / "scraped"
 CACHE_DIR = DATA_PIPELINE / ".cache" / "moteur-ma"
+HISTORY_DIR = OUT_DIR / "historique"
 CATALOG = REPO / "frontend" / "src" / "data" / "cars.js"
 
 
@@ -188,6 +189,9 @@ def finish(client, versions, started_at, partial, duplicate_urls, mapping) -> in
     models.to_csv(OUT_DIR / "modeles.csv", index=False)
     rows.to_csv(OUT_DIR / "comparaison.csv", index=False)
     removed_versions.to_csv(OUT_DIR / "doublons_ecartes.csv", index=False)
+    if not partial:  # une collecte interrompue ne doit pas entrer dans l'historique
+        snapshot = entrepot.save_snapshot(versions_df, HISTORY_DIR, started_at[:10])
+        log(f"historique : {snapshot.name}")
     report = render_report(
         rows,
         stats,
