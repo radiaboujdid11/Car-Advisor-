@@ -11,6 +11,7 @@ from pathlib import Path
 import pandas as pd
 
 SNAPSHOT_PREFIX = "versions_"
+SQL_DIR = Path(__file__).resolve().parents[2] / "sql"  # requêtes d'analyse versionnées
 
 
 def snapshot_path(directory: Path, date: str) -> Path:
@@ -55,15 +56,21 @@ SCHEMA_SQL = [
     )
     SELECT source_id, url_modele, marque, modele, version, annee, energie, transmission,
            carrosserie, places, puissance_ch, consommation_l100km, volume_coffre_l, source_url,
-           premiere_vue, derniere_vue,
+           lastmod_sitemap, premiere_vue, derniere_vue,
            derniere_vue = (SELECT max(date_photo) FROM versions_brutes) AS encore_listee
     FROM dernieres WHERE rang = 1
     """,
-    # Dimension modèle : une ligne par page modèle de la source.
+    # Dimension modèle : une ligne par page modèle de la source. La source garde les fiches des
+    # modèles arrêtés ; un modèle est « commercialisé » si l'une de ses fiches a été mise à jour
+    # (lastmod du plan du site) dans les 6 mois précédant la dernière collecte.
     """
     CREATE OR REPLACE TABLE dim_modele AS
     SELECT url_modele, any_value(marque) AS marque, any_value(modele) AS modele,
-           count(*) FILTER (WHERE encore_listee) AS versions_listees
+           count(*) FILTER (WHERE encore_listee) AS versions_listees,
+           max(annee) AS annee_la_plus_recente,
+           max(CAST(left(lastmod_sitemap, 10) AS DATE)) AS derniere_maj_source,
+           coalesce(derniere_maj_source >= (SELECT max(date_photo) FROM versions_brutes)
+                    - INTERVAL 180 DAY, false) AS commercialise
     FROM dim_version GROUP BY url_modele
     """,
     # Historique des prix (SCD type 2) : une ligne par période où le prix n'a pas changé.
@@ -139,3 +146,19 @@ def build(
             "prix_historique", "catalogue", "correspondance",
         ]  # fmt: skip
         return {t: con.execute(f"SELECT count(*) FROM {t}").fetchone()[0] for t in tables}
+
+
+def queries() -> list[str]:
+    """Noms des requêtes d'analyse disponibles (fichiers sql/*.sql)."""
+    return sorted(p.stem for p in SQL_DIR.glob("*.sql"))
+
+
+def run_query(db_path: Path | str, name: str) -> pd.DataFrame:
+    """Exécute une requête de sql/ sur l'entrepôt (lecture seule)."""
+    import duckdb
+
+    path = SQL_DIR / f"{name}.sql"
+    if not path.exists():
+        raise KeyError(f"requête inconnue « {name} » ; disponibles : {', '.join(queries())}")
+    with duckdb.connect(str(db_path), read_only=True) as con:
+        return con.execute(path.read_text(encoding="utf-8")).df()

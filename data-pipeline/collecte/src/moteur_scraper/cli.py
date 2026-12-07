@@ -8,6 +8,7 @@
     python -m moteur_scraper echantillon --limit 20   essai sur les fiches les plus récentes
     python -m moteur_scraper entrepot             reconstruit l'entrepôt DuckDB à partir de
                                                   l'historique des collectes (aucune requête)
+    python -m moteur_scraper requete [nom]        lance une requête SQL de sql/ sur l'entrepôt
 
 Toujours : robots.txt respecté, 1 requête toutes les 10 s, cache disque, arrêt si le site refuse.
 
@@ -68,6 +69,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     sub.add_parser("collecte", help="collecte ciblée sur les modèles du catalogue (défaut)")
     sub.add_parser("appliquer", help="applique les corrections acceptées (aucune requête)")
     sub.add_parser("entrepot", help="reconstruit l'entrepôt DuckDB (aucune requête)")
+    query = sub.add_parser("requete", help="lance une requête SQL d'analyse sur l'entrepôt")
+    query.add_argument("nom", nargs="?", help="nom du fichier sql/ sans extension (vide : liste)")
     sample = sub.add_parser("echantillon", help="essai sur les fiches les plus récentes")
     sample.add_argument("--limit", type=int, default=20, help="nombre de fiches (défaut : 20)")
     args = parser.parse_args(argv)
@@ -255,9 +258,26 @@ def cmd_entrepot(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_requete(args: argparse.Namespace) -> int:
+    if not args.nom:
+        print("Requêtes disponibles :", *entrepot.queries(), sep="\n  ")
+        return 0
+    if not WAREHOUSE.exists():
+        log(f"{WAREHOUSE} absent : lancez d'abord « entrepot »")
+        return 1
+    try:
+        result = entrepot.run_query(WAREHOUSE, args.nom)
+    except KeyError as err:
+        log(str(err.args[0]))
+        return 1
+    print(result.to_string(index=False) if len(result) else "(aucune ligne)")
+    return 0
+
+
 COMMANDS = {
     "appliquer": cmd_appliquer,
     "entrepot": cmd_entrepot,
+    "requete": cmd_requete,
     "correspondances": cmd_correspondances,
     "collecte": cmd_collecte,
     "echantillon": cmd_echantillon,

@@ -2,8 +2,9 @@ from __future__ import annotations
 
 import duckdb
 import pandas as pd
+import pytest
 
-from moteur_scraper.entrepot import build, save_snapshot
+from moteur_scraper.entrepot import build, queries, run_query, save_snapshot
 
 
 def version(source_id, prix, **extra):
@@ -25,6 +26,7 @@ def version(source_id, prix, **extra):
         "consommation_l100km": 5.0,
         "volume_coffre_l": 400.0,
         "date_collecte": "2026-01-01",
+        "lastmod_sitemap": "2026-01-01T00:00:00+00:00",
         **extra,
     }
 
@@ -103,3 +105,40 @@ def test_build_est_idempotent(tmp_path):
     db, first = two_collections(tmp_path)
     second = build(db, tmp_path / "historique", CATALOG, MAPPING, eur_to_mad=10.8)
     assert first == second
+
+
+@pytest.mark.parametrize("name", queries())
+def test_chaque_requete_sql_s_execute(tmp_path, name):
+    db, _ = two_collections(tmp_path)
+    run_query(db, name)  # pas d'erreur de syntaxe ni de colonne inconnue
+
+
+def test_requete_evolution_des_prix(tmp_path):
+    db, _ = two_collections(tmp_path)
+    changes = run_query(db, "evolution_des_prix")
+    assert changes[["ancien_prix_dh", "nouveau_prix_dh", "variation_pct"]].values.tolist() == [
+        [100_000, 110_000, 10.0]
+    ]
+
+
+def test_requete_ecart_par_marque_et_requete_inconnue(tmp_path):
+    db, _ = two_collections(tmp_path)
+    # Une seule voiture au catalogue : la marque n'atteint pas le minimum de 2 modèles.
+    assert run_query(db, "ecart_par_marque").empty
+    with pytest.raises(KeyError):
+        run_query(db, "n_existe_pas")
+
+
+def test_modele_commercialise_selon_la_mise_a_jour_de_la_source(tmp_path):
+    history = tmp_path / "historique"
+    stale = {"url_modele": "https://x.test/marque/ancien/", "lastmod_sitemap": "2025-01-01"}
+    save_snapshot(
+        pd.DataFrame([version(1, 100_000), version(2, 90_000, **stale)]), history, "2026-01-01"
+    )
+    db = tmp_path / "entrepot.duckdb"
+    build(db, history, CATALOG, MAPPING, eur_to_mad=10.8)
+    with duckdb.connect(str(db), read_only=True) as con:
+        flags = dict(con.execute("SELECT url_modele, commercialise FROM dim_modele").fetchall())
+    assert flags == {"https://x.test/marque/modele/": True, stale["url_modele"]: False}
+    cheapest = run_query(db, "moins_chers_par_carrosserie")
+    assert cheapest["prix_entree_dh"].tolist() == [100_000]  # le modèle arrêté est exclu
