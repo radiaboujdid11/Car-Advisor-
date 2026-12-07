@@ -281,7 +281,8 @@ moteur.ma ──collecte ciblée──▶ versions ──agrégation──▶ mo
 cars.js ◀──npm run build── verifications.json ◀──appliquer── corrections validées ◀┘
 ```
 
-`data-pipeline/collecte/` est un paquet **Python** (requests, BeautifulSoup, pandas, pytest, ruff).
+`data-pipeline/collecte/` est un paquet **Python** (requests, BeautifulSoup, pandas, DuckDB, pytest,
+ruff).
 
 **Procédure mensuelle**
 
@@ -297,22 +298,24 @@ python -m moteur_scraper collecte          # 2. collecte ciblée (quelques heure
 #       accepter (oui/non), source_retenue (marque ou moteur.ma), url_preuve (si marque)
 python -m moteur_scraper appliquer         # 3. écrit data-pipeline/sources/verifications.json
 cd .. && npm run build && npm test         # 4. régénère cars.js et vérifie le pipeline
+cd collecte && python -m moteur_scraper entrepot   # 5. met à jour l'entrepôt DuckDB (historique)
 ```
 
 Les décisions déjà saisies (correspondances, corrections) sont conservées d'un mois à l'autre.
 Une ligne acceptée mais incomplète bloque l'application ; une vérification qui ne correspond plus
 à aucune voiture bloque le build.
 
-| Fichier (`src/moteur_scraper/`) | Rôle                                                                      |
-| ------------------------------- | ------------------------------------------------------------------------- |
-| `crawl.py`                      | Client poli : robots.txt, sitemap, délai, cache, arrêt sur refus          |
-| `parse.py`                      | Lecture des fiches et des pages modèles (BeautifulSoup)                   |
-| `normalize.py`                  | Nombres, énergie, agrégation par modèle (pandas), règle de catégorie      |
-| `dedupe.py`                     | Unicité : une URL et une version par fiche, contrôle final avant écriture |
-| `matching.py`                   | Table de correspondance catalogue ↔ pages modèles (`correspondances.csv`) |
-| `compare.py`                    | Comparaison avec `cars.js`, rapport Markdown                              |
-| `corrections.py`                | Corrections proposées, puis application des lignes validées               |
-| `cli.py`                        | Sous-commandes `correspondances`, `collecte`, `appliquer`, `echantillon`  |
+| Fichier (`src/moteur_scraper/`) | Rôle                                                                                            |
+| ------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `crawl.py`                      | Client poli : robots.txt, sitemap, délai, cache, arrêt sur refus                                |
+| `parse.py`                      | Lecture des fiches et des pages modèles (BeautifulSoup)                                         |
+| `normalize.py`                  | Nombres, énergie, agrégation par modèle (pandas), règle de catégorie                            |
+| `dedupe.py`                     | Unicité : une URL et une version par fiche, contrôle final avant écriture                       |
+| `matching.py`                   | Table de correspondance catalogue ↔ pages modèles (`correspondances.csv`)                       |
+| `compare.py`                    | Comparaison avec `cars.js`, rapport Markdown                                                    |
+| `corrections.py`                | Corrections proposées, puis application des lignes validées                                     |
+| `entrepot.py`                   | Historique des collectes et entrepôt DuckDB (modèle en étoile, SCD 2)                           |
+| `cli.py`                        | Sous-commandes `correspondances`, `collecte`, `appliquer`, `entrepot`, `requete`, `echantillon` |
 
 Sorties locales dans `data-pipeline/scraped/` : `versions.parquet` et `.csv`, `modeles.csv`,
 `comparaison.csv`, `doublons_ecartes.csv`, `corrections_proposees.csv` et `rapport.md` (part du
@@ -328,6 +331,49 @@ sa date `lastmod` change), arrêt immédiat si le site refuse (HTTP 403 ou 429).
 > collecte sert à **repérer** les écarts : ses résultats restent **en local**
 > (`data-pipeline/scraped/` est ignoré par git). Seuls des prix ponctuels validés à la main sont
 > publiés, de préférence vérifiés sur le site officiel de la marque (`source_retenue = marque`).
+
+### Entrepôt de données et historique des prix (DuckDB)
+
+Chaque collecte complète garde une **photo datée** de ses versions
+(`scraped/historique/versions_AAAA-MM-JJ.parquet`). `python -m moteur_scraper entrepot`
+reconstruit à partir de ces photos un entrepôt **DuckDB** (`scraped/entrepot.duckdb`, local) en
+**modèle en étoile** :
+
+```
+                    dim_modele (page modèle, commercialisé ?)
+                         │ url_modele
+versions_brutes ──▶ dim_version (attributs, 1re et dernière apparition)
+      │                  │ source_id
+      └──────────▶ fait_prix (prix à chaque collecte) ──▶ prix_historique (SCD type 2)
+catalogue (cars.js) ── correspondance (correspondances.csv) ──▶ comparaison par marque
+```
+
+| Table             | Grain                             | Rôle                                                        |
+| ----------------- | --------------------------------- | ----------------------------------------------------------- |
+| `versions_brutes` | une version × une collecte        | couche brute, toutes les photos (`date_photo`)              |
+| `fait_prix`       | une version × une collecte        | prix showroom et clé en main relevés                        |
+| `dim_version`     | une version                       | attributs les plus récents, `premiere_vue`, `encore_listee` |
+| `dim_modele`      | une page modèle                   | `commercialise` : page mise à jour dans les 6 derniers mois |
+| `prix_historique` | une version × une période de prix | `valide_du`, `valide_au`, `est_actuel` (SCD type 2)         |
+| `catalogue`       | une voiture du site               | prix en DH et provenance (vérifié, presse, indicatif)       |
+| `correspondance`  | un modèle du catalogue            | lien vers la page modèle de la source                       |
+
+La reconstruction est **idempotente** (même résultat si on la relance). Les requêtes d'analyse
+sont versionnées dans `data-pipeline/collecte/sql/` et testées sur un entrepôt de test :
+
+```bash
+python -m moteur_scraper requete                         # liste des requêtes
+python -m moteur_scraper requete ecart_par_marque        # écart catalogue / source par marque
+python -m moteur_scraper requete evolution_des_prix      # changements de prix entre collectes
+```
+
+| Requête                       | Question                                                           |
+| ----------------------------- | ------------------------------------------------------------------ |
+| `provenance_des_prix`         | Quelle part des prix du site est vérifiée, sourcée ou indicative ? |
+| `ecart_par_marque`            | Pour quelles marques le catalogue s'écarte-t-il de la source ?     |
+| `part_electrifiee_par_marque` | Quelle part de l'offre de chaque marque est électrifiée ?          |
+| `moins_chers_par_carrosserie` | Quels sont les 3 modèles les moins chers par carrosserie ?         |
+| `evolution_des_prix`          | Quels prix ont changé entre deux collectes, et de combien ?        |
 
 ## Qualité et tests
 
