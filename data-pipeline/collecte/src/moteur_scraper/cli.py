@@ -6,6 +6,8 @@
     python -m moteur_scraper appliquer            applique les corrections acceptées dans
                                                   data-pipeline/sources/verifications.json
     python -m moteur_scraper echantillon --limit 20   essai sur les fiches les plus récentes
+    python -m moteur_scraper entrepot             reconstruit l'entrepôt DuckDB à partir de
+                                                  l'historique des collectes (aucune requête)
 
 Toujours : robots.txt respecté, 1 requête toutes les 10 s, cache disque, arrêt si le site refuse.
 
@@ -24,7 +26,7 @@ from pathlib import Path
 import pandas as pd
 
 from . import corrections, entrepot, matching
-from .compare import compare_with_catalog, load_catalog, render_report
+from .compare import EUR_TO_MAD, compare_with_catalog, load_catalog, render_report
 from .crawl import DEFAULT_DELAY_S, CrawlStopped, PoliteClient, SitemapEntry, parse_sitemap
 from .dedupe import assert_unique, dedupe_entries, dedupe_versions
 from .normalize import aggregate_by_model, fill_rates, normalize_version
@@ -44,6 +46,7 @@ VERIFICATIONS = DATA_PIPELINE / "sources" / "verifications.json"
 OUT_DIR = DATA_PIPELINE / "scraped"
 CACHE_DIR = DATA_PIPELINE / ".cache" / "moteur-ma"
 HISTORY_DIR = OUT_DIR / "historique"
+WAREHOUSE = OUT_DIR / "entrepot.duckdb"
 CATALOG = REPO / "frontend" / "src" / "data" / "cars.js"
 
 
@@ -64,6 +67,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     sub.add_parser("correspondances", help="met à jour la table de correspondance")
     sub.add_parser("collecte", help="collecte ciblée sur les modèles du catalogue (défaut)")
     sub.add_parser("appliquer", help="applique les corrections acceptées (aucune requête)")
+    sub.add_parser("entrepot", help="reconstruit l'entrepôt DuckDB (aucune requête)")
     sample = sub.add_parser("echantillon", help="essai sur les fiches les plus récentes")
     sample.add_argument("--limit", type=int, default=20, help="nombre de fiches (défaut : 20)")
     args = parser.parse_args(argv)
@@ -237,8 +241,23 @@ def cmd_appliquer(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_entrepot(args: argparse.Namespace) -> int:
+    try:
+        counts = entrepot.build(
+            WAREHOUSE, HISTORY_DIR, load_catalog(CATALOG), matching.read_table(TABLE), EUR_TO_MAD
+        )
+    except FileNotFoundError as err:
+        log(str(err))
+        return 1
+    for table, n in counts.items():
+        log(f"{table:<16} {n:>6} lignes")
+    log(f"entrepôt reconstruit -> {WAREHOUSE}")
+    return 0
+
+
 COMMANDS = {
     "appliquer": cmd_appliquer,
+    "entrepot": cmd_entrepot,
     "correspondances": cmd_correspondances,
     "collecte": cmd_collecte,
     "echantillon": cmd_echantillon,

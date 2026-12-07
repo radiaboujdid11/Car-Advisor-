@@ -1,8 +1,9 @@
 from __future__ import annotations
 
+import duckdb
 import pandas as pd
 
-from moteur_scraper.entrepot import save_snapshot
+from moteur_scraper.entrepot import build, save_snapshot
 
 
 def version(source_id, prix, **extra):
@@ -33,3 +34,72 @@ def test_save_snapshot_une_photo_par_jour(tmp_path):
     again = save_snapshot(pd.DataFrame([version(1, 120_000)]), tmp_path, "2026-01-01")
     assert first == again == tmp_path / "versions_2026-01-01.parquet"
     assert pd.read_parquet(again)["prix_showroom_dh"].tolist() == [120_000]
+
+
+CATALOG = [
+    {
+        "id": 7,
+        "carquery_id": "ma_marque_modele",
+        "make": "Marque",
+        "model": "Modèle",
+        "year": 2025,
+        "category": "eco",
+        "price_eur": 10_000,
+        "power_hp": 100,
+        "price_source": None,
+        "price_verified_at": None,
+        "price_launch_at": None,
+    }
+]
+MAPPING = pd.DataFrame(
+    [{"marque": "Marque", "modele": "Modèle", "url_moteur": "https://x.test/marque/modele/",
+      "statut": "auto", "score": 1.0, "commentaire": ""}]
+)  # fmt: skip
+
+
+def two_collections(tmp_path):
+    """Version 1 : prix modifié ; version 2 : inchangée ; version 3 : retirée."""
+    history = tmp_path / "historique"
+    save_snapshot(
+        pd.DataFrame([version(1, 100_000), version(2, 200_000), version(3, 300_000)]),
+        history,
+        "2026-01-01",
+    )
+    save_snapshot(pd.DataFrame([version(1, 110_000), version(2, 200_000)]), history, "2026-02-01")
+    db = tmp_path / "entrepot.duckdb"
+    counts = build(db, history, CATALOG, MAPPING, eur_to_mad=10.8)
+    return db, counts
+
+
+def test_build_compte_les_lignes_de_chaque_table(tmp_path):
+    _, counts = two_collections(tmp_path)
+    assert counts["versions_brutes"] == 5
+    assert counts["fait_prix"] == 5
+    assert counts["dim_version"] == 3
+    assert counts["dim_modele"] == 1
+    assert counts["catalogue"] == 1
+    assert counts["correspondance"] == 1
+
+
+def test_historique_des_prix_scd2(tmp_path):
+    db, counts = two_collections(tmp_path)
+    assert counts["prix_historique"] == 4  # 2 périodes pour la version 1, 1 pour les autres
+    with duckdb.connect(str(db), read_only=True) as con:
+        rows = con.execute(
+            "SELECT prix_showroom_dh, CAST(valide_du AS VARCHAR), CAST(valide_au AS VARCHAR),"
+            " est_actuel FROM prix_historique WHERE source_id = 1 ORDER BY valide_du"
+        ).fetchall()
+        assert rows == [
+            (100_000, "2026-01-01", "2026-02-01", False),
+            (110_000, "2026-02-01", None, True),
+        ]
+        listed = dict(con.execute("SELECT source_id, encore_listee FROM dim_version").fetchall())
+        assert listed == {1: True, 2: True, 3: False}
+        price = con.execute("SELECT prix_dh FROM catalogue").fetchone()[0]
+        assert price == 108_000
+
+
+def test_build_est_idempotent(tmp_path):
+    db, first = two_collections(tmp_path)
+    second = build(db, tmp_path / "historique", CATALOG, MAPPING, eur_to_mad=10.8)
+    assert first == second
